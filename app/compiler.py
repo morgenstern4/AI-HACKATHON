@@ -154,13 +154,19 @@ PROVIDERS = {
     "gemini": (GEMINI_URL, "GEMINI_API_KEY", GEMINI_MODEL, LOW),
     "gemini_b": (GEMINI_URL, "GEMINI_API_KEY_2", GEMINI_MODEL, LOW),
     "gemini_c": (GEMINI_URL, "GEMINI_API_KEY_3", GEMINI_MODEL, LOW),
+    "gemini_d": (GEMINI_URL, "GEMINI_API_KEY_4", GEMINI_MODEL, LOW),
+    "gemini_e": (GEMINI_URL, "GEMINI_API_KEY_5", GEMINI_MODEL, LOW),
+    "gemini_f": (GEMINI_URL, "GEMINI_API_KEY_6", GEMINI_MODEL, LOW),
     "gemini2": (GEMINI_URL, "GEMINI_API_KEY", GEMINI_MODEL2, LOW),
     "gemini2_b": (GEMINI_URL, "GEMINI_API_KEY_2", GEMINI_MODEL2, LOW),
     "gemini2_c": (GEMINI_URL, "GEMINI_API_KEY_3", GEMINI_MODEL2, LOW),
+    "gemini2_d": (GEMINI_URL, "GEMINI_API_KEY_4", GEMINI_MODEL2, LOW),
+    "gemini2_e": (GEMINI_URL, "GEMINI_API_KEY_5", GEMINI_MODEL2, LOW),
+    "gemini2_f": (GEMINI_URL, "GEMINI_API_KEY_6", GEMINI_MODEL2, LOW),
     "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY",
              os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"), LOW),
 }
-CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini_b,gemini_c,gemini2,gemini2_b,gemini2_c,groq").split(",") if p.strip()]
+CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini_b,gemini_c,gemini_d,gemini_e,gemini_f,gemini2,gemini2_b,gemini2_c,gemini2_d,gemini2_e,gemini2_f,groq").split(",") if p.strip()]
 COOLDOWN = 30.0     # seconds a provider is skipped after a 429 (unless it says otherwise)
 PER_CALL = float(os.environ.get("PER_CALL_TIMEOUT", "5.5"))  # leave time for the next provider
 _benched = {}       # provider -> monotonic time it may be used again
