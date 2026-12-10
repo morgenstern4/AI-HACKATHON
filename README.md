@@ -12,7 +12,11 @@ decision for every event.
 | `GET /health` | `{"status":"ok"}` |
 | `POST /decide` | one event in, one decision out (spec §7, §8) |
 
-**Deployed URL:** `<fill in>` · **Deployed commit:** `<fill in>`
+**Deployed URL:** `https://web-production-eeb1e8a1.up.railway.app`
+**Deployed commit:** `805befc` (the last code commit). Any later commit only changes documentation.
+
+Verified against the live URL: Night 0 practice night **7/7**, live smoke test (all error codes, 30-request
+burst, duplicates, gap timeout, stale seq, isolation) **all passed**, slowest request < 4 s.
 
 ## How it works
 
@@ -37,14 +41,16 @@ Gap timer: if the next seq is missing for gap_timeout_ms, the slot is given up.
 | `app/session.py` | Per-night state: reorder buffer, gap timeout, idempotency, ledger, decision pipeline, analyst verdicts |
 | `app/features.py` | Every fact and feature in the keyword table, computed from the night's history |
 | `app/rules.py` | Evaluates compiled conditions (strict types, missing-fact semantics) and combines matched rules |
-| `app/compiler.py` | English rule → compiled rule using Claude; parallel per rule, cached by text, validated |
+| `app/compiler.py` | English rule → compiled rule through free LLM APIs (Gemini → Groq chain), cached by text, validated |
 | `app/prompt.py` | The compiler's system prompt: rule language, desk conventions, keyword table |
 
 ### Rule compilation
 Rule texts are translated by **free LLM APIs**, through a chain of providers (all OpenAI-compatible
 chat-completions endpoints, called with `httpx`):
-`gemini-3.5-flash` (Google AI Studio) -> `gemini-3.5-flash-lite` (separate per-model quota) -> Groq (`openai/gpt-oss-120b`).
-Optional extra Gemini keys (`GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, other projects) each add their own budget for both Gemini models.
+`gemini-3.5-flash-lite` (Google AI Studio) -> Groq (`openai/gpt-oss-120b`) -> `gemini-3.5-flash-lite` on the other keys
+-> `gemini-3.5-flash` on every key. Flash-lite goes first because `gemini-3.5-flash` was overloaded (503 / timeouts)
+on the contest night. Extra Gemini keys (`GEMINI_API_KEY_2` ... `GEMINI_API_KEY_6`, each from a different Google
+project) each add their own free-tier budget.
 A key that answers 401/403 is skipped for an hour.
 
 - All not-yet-known texts of a ruleset are sent in **one request** (free tiers limit requests per minute/day).
@@ -54,6 +60,10 @@ A key that answers 401/403 is skipped for an hour.
   quoted string used as a value must appear literally in the text.
 - Results are cached by exact text; identical texts arriving at once share one request. Texts that could not be
   translated in time are retried in the background so later nights with the same text have them.
+- **Self-healing nights:** if some rules of the live ruleset could not be translated (every provider busy),
+  the night keeps going on the rules that did compile (or the default) and retries the missing ones in the
+  background, at most every 8 s. As soon as a retry succeeds, the following events use the full ruleset.
+  No request ever waits for a retry.
 - Compiling starts the moment a `SESSION_START` or `RULES_UPDATE` arrives and the ACK is returned right away;
   only money events that need the rules wait for it.
 
@@ -72,8 +82,8 @@ Tests (no API key needed; rule translations are pre-seeded):
 ```bash
 COMPILE_CACHE=tests/night0_cache.json python -m tests.replay tests/night0.json   # Night 0: 7/7
 python -m tests.test_edge                                                        # 38 edge checks
-python -m tests.replay tests/night0.json https://<deployed-url>                  # against the live URL
-python -m tests.smoke https://<deployed-url>                                    # 16 live checks: errors, burst, duplicates, gap, isolation (no LLM)
+python -m tests.replay tests/night0.json https://web-production-eeb1e8a1.up.railway.app                  # against the live URL
+python -m tests.smoke https://web-production-eeb1e8a1.up.railway.app                                    # 16 live checks: errors, burst, duplicates, gap, isolation (no LLM)
 python -m tests.compile_check gemini                                             # translation accuracy (uses real quota)
 ```
 
