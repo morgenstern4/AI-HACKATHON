@@ -73,6 +73,7 @@ Tests (no API key needed; rule translations are pre-seeded):
 COMPILE_CACHE=tests/night0_cache.json python -m tests.replay tests/night0.json   # Night 0: 7/7
 python -m tests.test_edge                                                        # 38 edge checks
 python -m tests.replay tests/night0.json https://<deployed-url>                  # against the live URL
+python -m tests.smoke https://<deployed-url>                                    # 16 live checks: errors, burst, duplicates, gap, isolation (no LLM)
 python -m tests.compile_check gemini                                             # translation accuracy (uses real quota)
 ```
 
