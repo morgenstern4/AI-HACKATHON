@@ -166,7 +166,7 @@ PROVIDERS = {
     "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY",
              os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"), LOW),
 }
-CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini_b,gemini_c,gemini_d,gemini_e,gemini_f,gemini2,gemini2_b,gemini2_c,gemini2_d,gemini2_e,gemini2_f,groq").split(",") if p.strip()]
+CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini2,groq,gemini2_b,gemini2_c,gemini2_d,gemini2_e,gemini,gemini_b,gemini_c,gemini_d,gemini_e").split(",") if p.strip()]
 COOLDOWN = 30.0     # seconds a provider is skipped after a 429 (unless it says otherwise)
 PER_CALL = float(os.environ.get("PER_CALL_TIMEOUT", "5.5"))  # leave time for the next provider
 _benched = {}       # provider -> monotonic time it may be used again
