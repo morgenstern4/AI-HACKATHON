@@ -160,7 +160,7 @@ PROVIDERS = {
 }
 CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini_b,gemini2,gemini2_b,groq").split(",") if p.strip()]
 COOLDOWN = 30.0     # seconds a provider is skipped after a 429 (unless it says otherwise)
-PER_CALL = float(os.environ.get("PER_CALL_TIMEOUT", "4.5"))  # leave time for the next provider
+PER_CALL = float(os.environ.get("PER_CALL_TIMEOUT", "5.5"))  # leave time for the next provider
 _benched = {}       # provider -> monotonic time it may be used again
 _http = None
 

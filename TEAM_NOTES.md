@@ -74,12 +74,12 @@ python -m tests.test_edge                              # edge cases
 python -m tests.replay tests/night0.json https://OUR-URL   # against the live deployment
 python -m tests.compile_check                          # translation accuracy (needs a working key in .env)
 ```
-`.env` (git-ignored, never commit it) holds `GEMINI_API_KEY`, `GROQ_API_KEY` (optional `GEMINI_API_KEY_2`; the second key we tried has no free tier, 403). The app reads it automatically.
+`.env` (git-ignored, never commit it) holds `GEMINI_API_KEY`, `GEMINI_API_KEY_2` (a second project = its own free quota) and `GROQ_API_KEY`. The app reads it automatically.
 **Don't burn Gemini quota testing**: the free daily quota resets at 2 PM BST, so tonight's tests count against the grader's first day.
 
 ## 7. Deploy (Railway)
 1. railway.app → New Project → Deploy from GitHub repo → `morgenstern4/AI-HACKATHON` (it finds the `Dockerfile`).
-2. Variables: `GEMINI_API_KEY`, `GROQ_API_KEY`.
+2. Variables: `GEMINI_API_KEY`, `GEMINI_API_KEY_2`, `GROQ_API_KEY`.
 3. Settings → Networking → Generate Domain. Keep **1 replica**, because state lives in memory.
 4. Check `https://<domain>/health`, then run the Night 0 replay against it.
 

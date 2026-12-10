@@ -48,7 +48,7 @@ An optional second Gemini key (`GEMINI_API_KEY_2`, another project) adds its own
 A key that answers 401/403 is skipped for an hour.
 
 - All not-yet-known texts of a ruleset are sent in **one request** (free tiers limit requests per minute/day).
-- A provider that errors, times out (4.5 s per call), returns 429 or returns an invalid rule hands the leftover
+- A provider that errors, times out (5.5 s per call), returns 429 or returns an invalid rule hands the leftover
   texts to the next provider, within a 6.5 s total budget. A 429 benches that provider for a while.
 - Every answer is checked for structure (valid operators, decisions, reasons, stop flag), and every number and
   quoted string used as a value must appear literally in the text.
@@ -82,7 +82,7 @@ Deploy from this repo with the `Dockerfile`, set `GEMINI_API_KEY` and `GROQ_API_
 and generate a public domain. Turn off auto-deploy after the final deploy.
 
 Optional env vars: `PROVIDERS` (chain order, default `gemini,gemini_b,gemini2,gemini2_b,groq`), `GEMINI_MODEL`,
-`GEMINI_MODEL2`, `GROQ_MODEL`, `TOTAL_DEADLINE` (6.5 s), `PER_CALL_TIMEOUT` (4.5 s).
+`GEMINI_MODEL2`, `GROQ_MODEL`, `TOTAL_DEADLINE` (6.5 s), `PER_CALL_TIMEOUT` (5.5 s).
 
 ## Tech stack & libraries
 Python 3.13 · FastAPI · Uvicorn · httpx (LLM API calls and tests). No database:
