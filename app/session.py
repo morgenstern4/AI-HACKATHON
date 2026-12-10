@@ -43,6 +43,8 @@ class Session:
         self.worker = None
         self.gap_timer = None
         self.ruleset = None        # asyncio.Task -> compiled ruleset
+        self.retry = None          # background re-translation of failed rules
+        self.retry_at = 0.0
         self.loop = asyncio.get_running_loop()
 
     # ---------------------------------------------------------------- intake
@@ -155,11 +157,38 @@ class Session:
         except Exception:  # noqa: BLE001
             compiled = None
         enabled = [r for r in rules_json["rules"] if r["enabled"]]
+        all_ids = [r["id"] for r in enabled]
         if compiled is None or (enabled and not compiled["rules"] and previous is not None):
             if previous is not None:
-                return await previous
-            return {"default": rules_json["default"], "rules": [], "failed": []}
-        return compiled
+                result = dict(await previous)
+            else:
+                result = {"default": rules_json["default"], "rules": []}
+            result["failed"], result["json"] = all_ids, rules_json  # retried in the background
+            return result
+        return dict(compiled, json=rules_json)
+
+    def _maybe_retry(self, current):
+        """Some rules of the live ruleset failed to translate: retry in the background
+        (never blocks a request); later events use the fuller ruleset once it lands."""
+        if not current.get("failed") or "json" not in current:
+            return
+        now = self.loop.time()
+        if (self.retry is not None and not self.retry.done()) or now < self.retry_at:
+            return
+        self.retry_at = now + 8.0
+        generation = self.ruleset
+
+        async def retry():
+            try:
+                new = await compiler.compile_ruleset(current["json"])
+            except Exception:  # noqa: BLE001
+                return
+            if self.ruleset is generation and len(new["failed"]) < len(current["failed"]):
+                fut = self.loop.create_future()
+                fut.set_result(dict(new, json=current["json"]))
+                self.ruleset = fut
+
+        self.retry = asyncio.ensure_future(retry())
 
     def _money_in(self, e):
         acct = e["account_id"]
@@ -184,6 +213,7 @@ class Session:
 
         # step 4: rule engine
         ruleset = await self.ruleset if self.ruleset is not None else {"default": {"decision": "APPROVE", "reason": "NONE"}, "rules": []}
+        self._maybe_retry(ruleset)
         first_seen = e.get("counterparty", {}).get("first_seen") if e["type"] == "TRANSFER" else None
         ctx = {"event": e, "ts": ts, "history": self.history,
                "balance_before": self.balance[acct], "confirmed_fraud": self.confirmed_fraud,
