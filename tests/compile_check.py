@@ -1,6 +1,7 @@
 """Measure the LLM rule compiler on hand-written texts with known translations.
 
-Needs ANTHROPIC_API_KEY.  Run:  python -m tests.compile_check
+Needs the provider keys in .env.  Run:  python -m tests.compile_check [gemini|mistral|groq ...]
+Each named provider is tested on its own, sending the cases in batches of 4 like a real ruleset.
 Uses a throwaway cache so every text is really sent to the model.
 """
 import asyncio
@@ -88,19 +89,34 @@ def norm(c):
     return c
 
 
-async def main():
+async def run(provider):
     bad = 0
     t0 = time.monotonic()
-    results = await asyncio.gather(*(compiler.compile_text(t) for t, _ in CASES))
+    texts = [t for t, _ in CASES]
+    batches = [texts[i:i + 4] for i in range(0, len(texts), 4)]
+    compiler._benched.clear()
+    compiler.CHAIN[:] = [provider]
+    results = []
+    for b in batches:
+        results += await compiler.translate(b, time.monotonic() + 60)
     for (text, want), got in zip(CASES, results):
         good = got is not None and norm(got["when"]) == norm(want["when"]) \
             and got["then"] == want["then"] and got["stop"] == want["stop"]
         bad += not good
-        print("OK  " if good else "FAIL", text[:90])
         if not good:
+            print("FAIL", text[:90])
             print("   want:", json.dumps(want, ensure_ascii=False))
             print("   got: ", json.dumps(got, ensure_ascii=False))
-    print(f"\n{len(CASES) - bad}/{len(CASES)} correct in {time.monotonic() - t0:.1f}s (parallel)")
+    dt = time.monotonic() - t0
+    print(f"== {provider} ({compiler.PROVIDERS[provider][2]}): {len(CASES) - bad}/{len(CASES)} correct, "
+          f"{dt:.1f}s for {len(batches)} batches ({dt / len(batches):.1f}s each)\n")
+    return bad
+
+
+async def main():
+    bad = 0
+    for provider in sys.argv[1:] or list(compiler.CHAIN):
+        bad += await run(provider)
     return bad
 
 

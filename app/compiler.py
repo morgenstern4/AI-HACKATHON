@@ -1,10 +1,14 @@
-"""Turns a ruleset's English texts into compiled rules using Claude.
+"""Turns a ruleset's English texts into compiled rules using free LLM APIs.
 
-- Each rule text is compiled independently and in parallel.
-- Results are cached by exact text (in memory + a JSON file), so a text is
-  only ever sent to the model once per deployment.
-- Two models race: the primary (Opus) is preferred; if it is not back within
-  PRIMARY_DEADLINE seconds the faster hedge model's answer is used.
+- All not-yet-known texts of a ruleset go to the model in ONE request (free tiers
+  limit requests, so batching matters more than anything else).
+- Providers form a chain (Gemini -> second Gemini model -> Mistral -> Groq). A provider that
+  errors, rate-limits (429) or returns an invalid rule hands the leftover texts to
+  the next one, all within TOTAL_DEADLINE seconds. A 429 benches that provider
+  for a while so later rulesets skip it straight away.
+- Results are cached by exact text (in memory + a JSON file), so a text is only
+  translated once per deployment. Texts still missing after the deadline are
+  retried in the background so later nights with the same text get them.
 """
 import asyncio
 import json
@@ -13,6 +17,8 @@ import os
 import re
 import time
 from pathlib import Path
+
+import httpx
 
 from .prompt import SYSTEM_PROMPT
 from .validate import (AGE_BANDS, DECISIONS, ENTRY_MODES, RAILS, REASONS, SEGMENTS,
@@ -23,18 +29,22 @@ ENUM_WORDS = SEGMENTS | AGE_BANDS | RAILS | ENTRY_MODES | VERDICTS | set(TYPE_CH
 
 log = logging.getLogger("compiler")
 
-PRIMARY_MODEL = os.environ.get("PRIMARY_MODEL", "claude-opus-5-5")
-HEDGE_MODEL = os.environ.get("HEDGE_MODEL", "claude-haiku-5-5")
-PRIMARY_EFFORT = os.environ.get("PRIMARY_EFFORT", "low")
-PRIMARY_DEADLINE = float(os.environ.get("PRIMARY_DEADLINE", "5.5"))
-TOTAL_DEADLINE = float(os.environ.get("TOTAL_DEADLINE", "7.0"))
+# local runs: read API keys from a git-ignored .env file (on the host they are real env vars)
+_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+if _ENV_FILE.exists():
+    for _line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+        if "=" in _line and not _line.lstrip().startswith("#"):
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"'))
+
+TOTAL_DEADLINE = float(os.environ.get("TOTAL_DEADLINE", "6.5"))
 CACHE_FILE = Path(os.environ.get("COMPILE_CACHE", Path(__file__).resolve().parent.parent / "compile_cache.json"))
 
 OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
 
 _cache = {}        # text -> compiled {"when","then","stop"}
-_inflight = {}     # text -> asyncio.Task
-_client = None
+_inflight = {}     # text -> asyncio.Future shared by every ruleset waiting on that text
+_retrying = set()  # texts with a background retry running
 
 
 def _load_cache():
@@ -52,14 +62,6 @@ def _save_cache():
 
 
 _load_cache()
-
-
-def _get_client():
-    global _client
-    if _client is None:
-        import anthropic
-        _client = anthropic.AsyncAnthropic(max_retries=1, timeout=TOTAL_DEADLINE)
-    return _client
 
 
 # ------------------------------------------------------------------ checking
@@ -140,108 +142,170 @@ def _extract_json(text):
     return json.loads(text[start:end + 1])
 
 
-# ------------------------------------------------------------------ calling the model
-async def _ask(model, text, effort):
-    client = _get_client()
-    kwargs = dict(
-        model=model,
-        max_tokens=4000,
-        system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
-        messages=[{"role": "user", "content": f"Rule text:\n{text}"}],
-        output_config={"effort": effort},
-    )
-    if model.startswith(("claude-opus-5", "claude-fable", "claude-sonnet-5-5")):
-        resp = await client.beta.messages.create(
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-    else:
-        resp = await client.messages.create(**kwargs)
-    if resp.stop_reason == "refusal":
-        raise ValueError("refused")
-    reply = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
-    rule = check_rule(_extract_json(reply))
-    sanity_check(rule, text)
-    return rule
+# ------------------------------------------------------------------ providers
+# name -> (chat-completions URL, env var with the key, default model, extra body fields)
+PROVIDERS = {
+    # Gemini free-tier quotas are per model, so a second Gemini model is a separate budget
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY",
+               os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"), {"reasoning_effort": "low"}),
+    "gemini2": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY",
+                os.environ.get("GEMINI_MODEL2", "gemini-3.5-flash-lite"), {"reasoning_effort": "low"}),
+    "mistral": ("https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY",
+                os.environ.get("MISTRAL_MODEL", "mistral-medium-latest"), {}),
+    "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY",
+             os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"), {"reasoning_effort": "low"}),
+}
+CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini2,mistral,groq").split(",") if p.strip()]
+COOLDOWN = 30.0     # seconds a provider is skipped after a 429 (unless it says otherwise)
+PER_CALL = float(os.environ.get("PER_CALL_TIMEOUT", "4.5"))  # leave time for the next provider
+_benched = {}       # provider -> monotonic time it may be used again
+_http = None
 
 
-async def _ask_with_retry(model, text, effort, attempts=2):
-    last = None
-    for _ in range(attempts):
+def _client():
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient(limits=httpx.Limits(max_connections=50))
+    return _http
+
+
+class RateLimited(Exception):
+    pass
+
+
+async def _call(provider, user_msg, timeout):
+    url, key_var, model, extra = PROVIDERS[provider]
+    body = {"model": model, "temperature": 0, "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                         {"role": "user", "content": user_msg}], **extra}
+    r = await _client().post(url, json=body, timeout=timeout,
+                             headers={"Authorization": f"Bearer {os.environ[key_var]}"})
+    if r.status_code == 429:
         try:
-            return await _ask(model, text, effort)
-        except Exception as e:  # noqa: BLE001 - any failure -> retry / give up
-            last = e
-            log.warning("compile via %s failed: %r", model, e)
-    raise last
+            wait = float(r.headers.get("retry-after", COOLDOWN))
+        except ValueError:
+            wait = COOLDOWN
+        _benched[provider] = time.monotonic() + min(max(wait, 5.0), 120.0)
+        raise RateLimited(f"{provider} 429")
+    if r.status_code != 200:
+        raise RuntimeError(f"{provider} HTTP {r.status_code}: {r.text[:200]}")
+    return r.json()["choices"][0]["message"]["content"] or ""
 
 
-async def _compile_text(text):
-    t0 = time.monotonic()
-    primary = asyncio.create_task(_ask_with_retry(PRIMARY_MODEL, text, PRIMARY_EFFORT))
-    hedge = asyncio.create_task(_ask_with_retry(HEDGE_MODEL, text, "low"))
-    done, _ = await asyncio.wait({primary}, timeout=PRIMARY_DEADLINE)
-    if primary in done and primary.exception() is None:
-        result, used = primary.result(), PRIMARY_MODEL
+def _available():
+    now = time.monotonic()
+    return [p for p in CHAIN if p in PROVIDERS and os.environ.get(PROVIDERS[p][1])
+            and _benched.get(p, 0) <= now]
+
+
+def _batch_message(texts):
+    parts = [f"Translate these {len(texts)} rule texts. Reply with one JSON object "
+             f'{{"rules": [...]}} holding exactly {len(texts)} compiled rules, in the same order.']
+    for i, t in enumerate(texts, 1):
+        parts.append(f"Rule {i}:\n{t}")
+    return "\n\n".join(parts)
+
+
+def _parse_batch(reply, n):
+    obj = _extract_json(reply)
+    if isinstance(obj, dict) and isinstance(obj.get("rules"), list):
+        items = obj["rules"]
+    elif isinstance(obj, dict) and "when" in obj and n == 1:
+        items = [obj]
     else:
-        remaining = max(0.1, TOTAL_DEADLINE - (time.monotonic() - t0))
-        done, _ = await asyncio.wait({primary, hedge}, timeout=remaining,
-                                     return_when=asyncio.FIRST_COMPLETED)
-        result = used = None
-        for task, name in ((primary, PRIMARY_MODEL), (hedge, HEDGE_MODEL)):
-            if task in done and task.exception() is None:
-                result, used = task.result(), name
-                break
-        if result is None:  # one may have failed; give the other the rest of the time
-            pending = [t for t in (primary, hedge) if not t.done()]
-            if pending:
-                remaining = max(0.1, TOTAL_DEADLINE - (time.monotonic() - t0))
-                done, _ = await asyncio.wait(pending, timeout=remaining)
-                for t in done:
-                    if t.exception() is None:
-                        result, used = t.result(), "late"
-                        break
-    if result is None:
-        raise RuntimeError("no model produced a valid rule")
-    log.info("compiled in %.2fs via %s", time.monotonic() - t0, used)
-    if used == PRIMARY_MODEL:
-        hedge.cancel()
-    else:
-        # keep listening to the primary in the background: if it lands, cache its (better) answer
-        primary.add_done_callback(lambda t: _upgrade(text, t))
-    return result
+        raise ValueError("reply has no rules list")
+    if len(items) != n:
+        raise ValueError(f"expected {n} rules, got {len(items)}")
+    return items
 
 
-def _upgrade(text, task):
-    if not task.cancelled() and task.exception() is None:
-        _cache[text] = task.result()
-        _save_cache()
+async def translate(texts, deadline):
+    """Compiled rule (or None) for each text, trying providers in order until `deadline`."""
+    results = [None] * len(texts)
+    chain = _available()
+    for n, provider in enumerate(chain):
+        todo = [i for i, r in enumerate(results) if r is None]
+        remaining = deadline - time.monotonic()
+        if not todo or remaining < 0.3:
+            break
+        timeout = remaining if n == len(chain) - 1 else min(remaining, PER_CALL)
+        t0 = time.monotonic()
+        try:
+            reply = await _call(provider, _batch_message([texts[i] for i in todo]), timeout)
+            items = _parse_batch(reply, len(todo))
+        except Exception as e:  # noqa: BLE001 - any failure -> next provider
+            log.warning("translate via %s failed after %.1fs: %r", provider, time.monotonic() - t0, e)
+            continue
+        for i, item in zip(todo, items):
+            try:
+                rule = check_rule(item)
+                sanity_check(rule, texts[i])
+                results[i] = rule
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s gave an invalid rule (%r) for: %s", provider, e, texts[i][:100])
+        log.info("%s translated %d/%d texts in %.1fs", provider,
+                 sum(results[i] is not None for i in todo), len(todo), time.monotonic() - t0)
+    return results
+
+
+async def _translate_and_store(texts):
+    results = await translate(texts, time.monotonic() + TOTAL_DEADLINE)
+    missing = []
+    for t, r in zip(texts, results):
+        if r is not None:
+            _cache[t] = r
+        else:
+            missing.append(t)
+    _save_cache()
+    if missing:  # too late for this ruleset, but later nights may reuse these texts
+        asyncio.ensure_future(_background_retry(missing))
+
+
+async def _background_retry(texts):
+    texts = [t for t in texts if t not in _retrying]
+    _retrying.update(texts)
+    try:
+        for attempt in range(3):
+            todo = [t for t in texts if t not in _cache]
+            if not todo:
+                return
+            await asyncio.sleep(5 + 15 * attempt)
+            results = await translate(todo, time.monotonic() + 60)
+            for t, r in zip(todo, results):
+                if r is not None:
+                    _cache[t] = r
+            _save_cache()
+    finally:
+        _retrying.difference_update(texts)
+
+
+async def compile_texts(texts):
+    """Make sure every text has been tried; return {text: compiled rule or None}."""
+    texts = list(dict.fromkeys(texts))
+    need = [t for t in texts if t not in _cache and t not in _inflight]
+    if need:
+        fut = asyncio.ensure_future(_translate_and_store(need))
+        for t in need:
+            _inflight[t] = fut
+        fut.add_done_callback(lambda _f, ts=need: [_inflight.pop(t, None) for t in ts])
+    waits = {_inflight[t] for t in texts if t not in _cache and t in _inflight}
+    if waits:
+        await asyncio.gather(*waits, return_exceptions=True)
+    return {t: _cache.get(t) for t in texts}
 
 
 async def compile_text(text):
     """Compiled rule for one text, or None if it could not be compiled."""
-    if text in _cache:
-        return _cache[text]
-    task = _inflight.get(text)
-    if task is None:
-        task = asyncio.create_task(_compile_text(text))
-        _inflight[text] = task
-    try:
-        result = await task
-    except Exception as e:  # noqa: BLE001
-        log.error("rule could not be compiled: %r :: %s", e, text[:120])
-        _inflight.pop(text, None)
-        return None
-    _cache[text] = result
-    _inflight.pop(text, None)
-    _save_cache()
-    return result
+    return (await compile_texts([text]))[text]
 
 
 async def compile_ruleset(rs):
     """Return {"default", "rules", "failed"}: enabled rules compiled, sorted by (priority, id)."""
     enabled = [r for r in rs["rules"] if r["enabled"]]
-    compiled = await asyncio.gather(*(compile_text(r["text"]) for r in enabled))
+    compiled = await compile_texts([r["text"] for r in enabled])
     rules, failed = [], []
-    for r, c in zip(enabled, compiled):
+    for r in enabled:
+        c = compiled.get(r["text"])
         if c is None:
             failed.append(r["id"])
             continue

@@ -41,21 +41,29 @@ Gap timer: if the next seq is missing for gap_timeout_ms, the slot is given up.
 | `app/prompt.py` | The compiler's system prompt: rule language, desk conventions, keyword table |
 
 ### Rule compilation
-Each rule text is sent to **Claude Opus 5.5** (low effort) and, in parallel, to
-**Claude Haiku 5.5** as a hedge. Opus's answer is used if it arrives within 5.5 s,
-otherwise Haiku's. The JSON is checked for structure (valid operators, decisions,
-reasons, stop flag). There's also a sanity check: every number and quoted string
-used as a value must appear literally in the text, otherwise the compile is retried.
-Results are cached by exact text. Compiling starts the moment a `SESSION_START` or
-`RULES_UPDATE` arrives, even before its turn, and the ACK is returned right away.
-Only money events that need the rules wait for compilation.
+Rule texts are translated by **free LLM APIs**, through a chain of providers (all OpenAI-compatible
+chat-completions endpoints, called with `httpx`):
+`gemini-3.5-flash` (Google AI Studio) -> `gemini-3.5-flash-lite` (separate per-model quota) ->
+Mistral (`mistral-medium-latest`) -> Groq (`openai/gpt-oss-120b`).
+
+- All not-yet-known texts of a ruleset are sent in **one request** (free tiers limit requests per minute/day).
+- A provider that errors, times out (4.5 s per call), returns 429 or returns an invalid rule hands the leftover
+  texts to the next provider, within a 6.5 s total budget. A 429 benches that provider for a while.
+- Every answer is checked for structure (valid operators, decisions, reasons, stop flag), and every number and
+  quoted string used as a value must appear literally in the text.
+- Results are cached by exact text; identical texts arriving at once share one request. Texts that could not be
+  translated in time are retried in the background so later nights with the same text have them.
+- Compiling starts the moment a `SESSION_START` or `RULES_UPDATE` arrives and the ACK is returned right away;
+  only money events that need the rules wait for it.
+
+Measured on our 12-case accuracy set (`tests/compile_check.py`): gemini-3.5-flash 12/12 at ~2.2 s per batch.
 
 ## Run locally
 
 ```bash
 python -m venv .venv && . .venv/Scripts/activate      # Windows; use .venv/bin/activate elsewhere
 pip install -r requirements.txt
-export ANTHROPIC_API_KEY=...                           # needed to compile rule texts
+# put GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY in a git-ignored .env file
 uvicorn app.main:app --port 8000 --workers 1
 ```
 
@@ -64,24 +72,25 @@ Tests (no API key needed; rule translations are pre-seeded):
 COMPILE_CACHE=tests/night0_cache.json python -m tests.replay tests/night0.json   # Night 0: 7/7
 python -m tests.test_edge                                                        # 38 edge checks
 python -m tests.replay tests/night0.json https://<deployed-url>                  # against the live URL
-python -m tests.compile_check                                                    # LLM compiler accuracy (needs key)
+python -m tests.compile_check gemini                                             # translation accuracy (uses real quota)
 ```
 
 ## Deploy (Railway)
-Deploy from this repo with the `Dockerfile`, set `ANTHROPIC_API_KEY`, keep **1 replica**
-(night state lives in memory), and generate a public domain. Turn off auto-deploy after
-the final deploy.
+Deploy from this repo with the `Dockerfile`, set `GEMINI_API_KEY`, `MISTRAL_API_KEY` and `GROQ_API_KEY`
+(any missing key just removes that provider from the chain), keep **1 replica** (night state lives in memory),
+and generate a public domain. Turn off auto-deploy after the final deploy.
 
-Optional env vars: `PRIMARY_MODEL` (default `claude-opus-5-5`), `HEDGE_MODEL`
-(`claude-haiku-5-5`), `PRIMARY_EFFORT` (`low`), `PRIMARY_DEADLINE` (5.5 s), `TOTAL_DEADLINE` (7 s).
+Optional env vars: `PROVIDERS` (chain order, default `gemini,gemini2,mistral,groq`), `GEMINI_MODEL`,
+`GEMINI_MODEL2`, `MISTRAL_MODEL`, `GROQ_MODEL`, `TOTAL_DEADLINE` (6.5 s), `PER_CALL_TIMEOUT` (4.5 s).
 
 ## Tech stack & libraries
-Python 3.13 · FastAPI · Uvicorn · Anthropic Python SDK (Claude API) · httpx (tests). No database:
+Python 3.13 · FastAPI · Uvicorn · httpx (LLM API calls and tests). No database:
 each night is short-lived and kept in process memory.
 
 ## AI tools used
 - **Claude Code** (Anthropic): coding assistant during the build.
-- **Claude API** (Opus 5.5 + Haiku 5.5): at runtime, to translate the desk's English rules into compiled rules.
+- **Google Gemini API** (gemini-3.5-flash, free tier), with **Mistral** and **Groq** free tiers as fallbacks: at runtime,
+  to translate the desk's English rules into compiled rules.
 
 ## Assumptions
 1. **Combining matched rules.** The spec doesn't say how several matched (non-stop) rules combine. We take the most

@@ -18,13 +18,13 @@ Concurrency 12, Out-of-order 12, Consequences/Taka 12, Ledger 10, Idempotency 9,
 | Ledger: debits, holds, analyst verdicts, INTERNAL credit, freeze, hold capacity per hour | Done, tested |
 | All ~50 facts/features of the keyword table | Done (Night 0 values match) |
 | Rule evaluation (strict types, missing-fact rules, not/any/all) | Done, tested |
-| **English → rule translation** | Code done (Claude API), **blocked: API account has $0 credit** |
+| **English → rule translation** | **Done (free APIs):** chain gemini-3.5-flash → gemini-3.5-flash-lite → Mistral → Groq, one request per ruleset. 12/12 on `compile_check`, Night 0 7/7 live (1.9 s) |
 | Deployment (Railway) | **Not done yet** |
 | Submission form, video | Not done |
 
 Tests: Night 0 practice file **7/7 correct**; our edge-case suite **38/38**.
 
-## 3. DECISION NEEDED: how rules get translated
+## 3. (Decided: free provider chain, see README → Rule compilation) How rules get translated
 Rule texts arrive as free English *during the 48 h evaluation*, so the **server itself** must translate
 them. Chat subscriptions (Claude free, Puku) do not give a server API. Puku documents no public API.
 Options:
@@ -74,11 +74,12 @@ python -m tests.test_edge                              # edge cases
 python -m tests.replay tests/night0.json https://OUR-URL   # against the live deployment
 python -m tests.compile_check                          # translation accuracy (needs a working key in .env)
 ```
-`.env` (git-ignored, never commit it) holds `ANTHROPIC_API_KEY=...`.
+`.env` (git-ignored, never commit it) holds `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`. The app reads it automatically.
+**Don't burn Gemini quota testing**: the free daily quota resets at 2 PM BST, so tonight's tests count against the grader's first day.
 
 ## 7. Deploy (Railway)
 1. railway.app → New Project → Deploy from GitHub repo → `morgenstern4/AI-HACKATHON` (it finds the `Dockerfile`).
-2. Variables: `ANTHROPIC_API_KEY` (plus `PRIMARY_MODEL=claude-sonnet-5-5` if we want it cheaper).
+2. Variables: `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`.
 3. Settings → Networking → Generate Domain. Keep **1 replica**, because state lives in memory.
 4. Check `https://<domain>/health`, then run the Night 0 replay against it.
 
