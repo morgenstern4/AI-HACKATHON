@@ -184,6 +184,21 @@ class RateLimited(Exception):
     pass
 
 
+class Overloaded(Exception):
+    """The MODEL is overloaded (503 / hung): same for every key, so skip it on all keys."""
+
+
+MODEL_COOLDOWN = 30.0
+
+
+def _bench_model(provider):
+    model = PROVIDERS[provider][2]
+    until = time.monotonic() + MODEL_COOLDOWN
+    for name, spec in PROVIDERS.items():
+        if spec[2] == model:
+            _benched[name] = max(_benched.get(name, 0), until)
+
+
 async def _call(provider, user_msg, timeout):
     url, key_var, model, extra = PROVIDERS[provider]
     body = {"model": model, "temperature": 0, "response_format": {"type": "json_object"},
@@ -198,6 +213,8 @@ async def _call(provider, user_msg, timeout):
             wait = COOLDOWN
         _benched[provider] = time.monotonic() + min(max(wait, 5.0), 120.0)
         raise RateLimited(f"{provider} 429")
+    if r.status_code in (500, 502, 503, 504):
+        raise Overloaded(f"{provider} HTTP {r.status_code}")
     if r.status_code in (401, 403):  # bad key / no free tier on that project: stop trying it for an hour
         _benched[provider] = time.monotonic() + 3600
         raise RuntimeError(f"{provider} HTTP {r.status_code}: {r.text[:200]}")
@@ -237,7 +254,14 @@ async def translate(texts, deadline):
     """Compiled rule (or None) for each text, trying providers in order until `deadline`."""
     results = [None] * len(texts)
     chain = _available()
-    for n, provider in enumerate(chain):
+    tried = set()
+    while True:
+        rest = [p for p in chain if p not in tried]
+        if not rest:
+            break
+        provider = rest[0]
+        tried.add(provider)
+        n = chain.index(provider)
         todo = [i for i, r in enumerate(results) if r is None]
         remaining = deadline - time.monotonic()
         if not todo or remaining < 0.3:
@@ -247,6 +271,13 @@ async def translate(texts, deadline):
         try:
             reply = await _call(provider, _batch_message([texts[i] for i in todo]), timeout)
             items = _parse_batch(reply, len(todo))
+        except (Overloaded, httpx.TimeoutException) as e:
+            # an overloaded or hung model is overloaded for every key: go straight to the next model
+            if isinstance(e, Overloaded) or timeout >= PER_CALL:
+                _bench_model(provider)
+                chain = _available()
+            log.warning("translate via %s failed after %.1fs: %r", provider, time.monotonic() - t0, e)
+            continue
         except Exception as e:  # noqa: BLE001 - any failure -> next provider
             log.warning("translate via %s failed after %.1fs: %r", provider, time.monotonic() - t0, e)
             continue
