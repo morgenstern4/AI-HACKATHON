@@ -1,0 +1,59 @@
+# Project Context — BYTE CITY AI Hackathon, Mission 01 (Online Prelim)
+
+RUET CSE Fest 2K27 · 10 Dec 2026 · 6:00 PM – 10:00 PM BST (UTC+6)
+
+## What this round is
+We are building and deploying an HTTP API that implements the problem specification released at 6:00 PM.
+An automated grader runs **public and hidden test cases** against our deployed API. The grader only sees HTTP.
+This round is graded on: correctness, edge cases, error handling, and response time.
+
+## Non-negotiable rules for the code
+- **The spec is a contract.** Endpoint paths, HTTP methods, JSON field names, field types, casing, and status codes must match the specification EXACTLY. Do not rename, add, or "improve" fields, response shapes, or error formats.
+- Implement every error response the spec defines, with the exact status code and body it specifies.
+- When the spec is ambiguous, ask the team instead of guessing; list assumptions in the README.
+- Must expose `GET /health` returning HTTP 200.
+- Keep responses fast; avoid heavy startup work and slow dependencies.
+- Validate every input: missing fields, wrong types, null, empty strings, negative/zero/huge numbers, invalid IDs, nonexistent resources, duplicates, malformed JSON.
+- If the API stores data, make sure state survives the way tests expect (in-memory state is lost on restart/redeploy).
+- All code must be written during the event (after 6:00 PM). No pre-written project code.
+- Every team member must be able to explain the code; keep it simple and readable.
+
+## Workflow
+1. Paste the full spec (including example requests/responses) below.
+2. Write tests from the public test cases first.
+3. Implement endpoints until the tests pass locally.
+4. Deploy early (skeleton + /health first), then redeploy as features land.
+5. Run all tests against the LIVE URL, not just localhost.
+6. Harden edge cases and error handling.
+7. Freeze around 9:30 PM, final deploy, verify, submit by 9:45 PM.
+
+## Deployment rules
+- Public HTTPS base URL. No localhost, no expiring tunnels (ngrok etc.).
+- Avoid hosts that sleep/cold-start on the free tier (can fail time limits or look "down").
+- API must stay online and UNCHANGED until 14 Dec 2026, 10:00 PM BST.
+  - Downtime during evaluation = zero on remaining tests.
+  - Any change to the deployment after the deadline = score set to zero.
+  - **Disable auto-deploy on git push right after submitting.** No pushes after 10:00 PM.
+
+## Repository rules
+- New GitHub repo created after 6:00 PM, public, with regular commits throughout.
+- README must include: setup/run instructions, tech stack, libraries used, AI tools used (Claude Code, etc.), assumptions made, and the commit hash of the deployed version.
+
+## Submission (Google Form, before 10:00 PM)
+- Email, Team Name (exact as registered), Reference ID (from registration email)
+- Deployed URL (public HTTPS base URL)
+- GitHub repo link (must be public)
+- Demo video link (YouTube unlisted or Drive "anyone with link"); used only as tie-breaker, skipping it = 0 in tie-breaker. 1–2 min: live URL, a few requests incl. an error case, brief code tour.
+
+## Stack
+- Language/framework: _TBD by team_
+- Host: _TBD by team_
+
+## Problem specification
+_Paste the full spec here at 6:00 PM._
+
+## Public test cases
+_Paste here._
+
+## Assumptions / open questions
+_Fill as we go._
