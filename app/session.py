@@ -38,7 +38,6 @@ class Session:
         self.history = []          # [(event, ts)] processed, in seq order
         self.events = {}           # seq -> processed event
         self.results = {}          # seq -> (status, body, canonical)
-        self.given_up = set()
         self.pending = {}          # seq -> (event, canonical, future)
         self.next_seq = 1
         self.worker = None
@@ -62,7 +61,7 @@ class Session:
             if first != canon:
                 return 409, {"error": "PAYLOAD_MISMATCH"}
             return await self._wait(fut)
-        if seq < self.next_seq or seq in self.given_up:
+        if seq < self.next_seq:  # its slot was given up
             return 409, {"error": "STALE_SEQ"}
 
         fut = self.loop.create_future()
@@ -116,10 +115,8 @@ class Session:
         self.gap_timer = None
         if not self.pending or self.next_seq in self.pending:
             return
-        lowest = min(self.pending)
-        for s in range(self.next_seq, lowest):
-            self.given_up.add(s)
-        self.next_seq = lowest
+        # every seq below the lowest waiting one is given up (seq < next_seq, no result)
+        self.next_seq = min(self.pending)
         self._kick()
 
     # ---------------------------------------------------------------- processing

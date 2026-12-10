@@ -10,6 +10,13 @@ import sys
 import tempfile
 import time
 
+# read ANTHROPIC_API_KEY from a local, git-ignored .env file if present
+if os.path.exists(".env"):
+    for line in open(".env", encoding="utf-8"):
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.strip().split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
 os.environ["COMPILE_CACHE"] = os.path.join(tempfile.gettempdir(), "nw_compile_check.json")
 if os.path.exists(os.environ["COMPILE_CACHE"]):
     os.remove(os.environ["COMPILE_CACHE"])
