@@ -2,8 +2,8 @@
 
 - All not-yet-known texts of a ruleset go to the model in ONE request (free tiers
   limit requests, so batching matters more than anything else).
-- Providers form a chain (gemini-3.5-flash on key 1, then key 2, then gemini-3.5-flash-lite
-  on both keys, then Groq). A provider that
+- Providers form a chain (gemini-3.5-flash on keys 1, 2, 3, then gemini-3.5-flash-lite
+  on keys 1, 2, 3, then Groq). A provider that
   errors, rate-limits (429) or returns an invalid rule hands the leftover texts to
   the next one, all within TOTAL_DEADLINE seconds. A 429 benches that provider
   for a while so later rulesets skip it straight away.
@@ -153,12 +153,14 @@ LOW = {"reasoning_effort": "low"}
 PROVIDERS = {
     "gemini": (GEMINI_URL, "GEMINI_API_KEY", GEMINI_MODEL, LOW),
     "gemini_b": (GEMINI_URL, "GEMINI_API_KEY_2", GEMINI_MODEL, LOW),
+    "gemini_c": (GEMINI_URL, "GEMINI_API_KEY_3", GEMINI_MODEL, LOW),
     "gemini2": (GEMINI_URL, "GEMINI_API_KEY", GEMINI_MODEL2, LOW),
     "gemini2_b": (GEMINI_URL, "GEMINI_API_KEY_2", GEMINI_MODEL2, LOW),
+    "gemini2_c": (GEMINI_URL, "GEMINI_API_KEY_3", GEMINI_MODEL2, LOW),
     "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY",
              os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"), LOW),
 }
-CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini_b,gemini2,gemini2_b,groq").split(",") if p.strip()]
+CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini_b,gemini_c,gemini2,gemini2_b,gemini2_c,groq").split(",") if p.strip()]
 COOLDOWN = 30.0     # seconds a provider is skipped after a 429 (unless it says otherwise)
 PER_CALL = float(os.environ.get("PER_CALL_TIMEOUT", "5.5"))  # leave time for the next provider
 _benched = {}       # provider -> monotonic time it may be used again

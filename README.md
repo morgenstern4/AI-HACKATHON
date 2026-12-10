@@ -44,7 +44,7 @@ Gap timer: if the next seq is missing for gap_timeout_ms, the slot is given up.
 Rule texts are translated by **free LLM APIs**, through a chain of providers (all OpenAI-compatible
 chat-completions endpoints, called with `httpx`):
 `gemini-3.5-flash` (Google AI Studio) -> `gemini-3.5-flash-lite` (separate per-model quota) -> Groq (`openai/gpt-oss-120b`).
-An optional second Gemini key (`GEMINI_API_KEY_2`, another project) adds its own budget for both Gemini models.
+Optional extra Gemini keys (`GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, other projects) each add their own budget for both Gemini models.
 A key that answers 401/403 is skipped for an hour.
 
 - All not-yet-known texts of a ruleset are sent in **one request** (free tiers limit requests per minute/day).
@@ -77,11 +77,11 @@ python -m tests.compile_check gemini                                            
 ```
 
 ## Deploy (Railway)
-Deploy from this repo with the `Dockerfile`, set `GEMINI_API_KEY` and `GROQ_API_KEY` (optionally `GEMINI_API_KEY_2`)
+Deploy from this repo with the `Dockerfile`, set `GEMINI_API_KEY` and `GROQ_API_KEY` (optionally `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`)
 (any missing key just removes that provider from the chain), keep **1 replica** (night state lives in memory),
 and generate a public domain. Turn off auto-deploy after the final deploy.
 
-Optional env vars: `PROVIDERS` (chain order, default `gemini,gemini_b,gemini2,gemini2_b,groq`), `GEMINI_MODEL`,
+Optional env vars: `PROVIDERS` (chain order, default `gemini,gemini_b,gemini_c,gemini2,gemini2_b,gemini2_c,groq`), `GEMINI_MODEL`,
 `GEMINI_MODEL2`, `GROQ_MODEL`, `TOTAL_DEADLINE` (6.5 s), `PER_CALL_TIMEOUT` (5.5 s).
 
 ## Tech stack & libraries
