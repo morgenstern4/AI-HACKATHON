@@ -43,8 +43,9 @@ Gap timer: if the next seq is missing for gap_timeout_ms, the slot is given up.
 ### Rule compilation
 Rule texts are translated by **free LLM APIs**, through a chain of providers (all OpenAI-compatible
 chat-completions endpoints, called with `httpx`):
-`gemini-3.5-flash` (Google AI Studio) -> `gemini-3.5-flash-lite` (separate per-model quota) ->
-Mistral (`mistral-medium-latest`) -> Groq (`openai/gpt-oss-120b`).
+`gemini-3.5-flash` (Google AI Studio) -> `gemini-3.5-flash-lite` (separate per-model quota) -> Groq (`openai/gpt-oss-120b`).
+An optional second Gemini key (`GEMINI_API_KEY_2`, another project) adds its own budget for both Gemini models.
+A key that answers 401/403 is skipped for an hour.
 
 - All not-yet-known texts of a ruleset are sent in **one request** (free tiers limit requests per minute/day).
 - A provider that errors, times out (4.5 s per call), returns 429 or returns an invalid rule hands the leftover
@@ -63,7 +64,7 @@ Measured on our 12-case accuracy set (`tests/compile_check.py`): gemini-3.5-flas
 ```bash
 python -m venv .venv && . .venv/Scripts/activate      # Windows; use .venv/bin/activate elsewhere
 pip install -r requirements.txt
-# put GEMINI_API_KEY / MISTRAL_API_KEY / GROQ_API_KEY in a git-ignored .env file
+# put GEMINI_API_KEY / GROQ_API_KEY in a git-ignored .env file
 uvicorn app.main:app --port 8000 --workers 1
 ```
 
@@ -76,12 +77,12 @@ python -m tests.compile_check gemini                                            
 ```
 
 ## Deploy (Railway)
-Deploy from this repo with the `Dockerfile`, set `GEMINI_API_KEY`, `MISTRAL_API_KEY` and `GROQ_API_KEY`
+Deploy from this repo with the `Dockerfile`, set `GEMINI_API_KEY` and `GROQ_API_KEY` (optionally `GEMINI_API_KEY_2`)
 (any missing key just removes that provider from the chain), keep **1 replica** (night state lives in memory),
 and generate a public domain. Turn off auto-deploy after the final deploy.
 
-Optional env vars: `PROVIDERS` (chain order, default `gemini,gemini2,mistral,groq`), `GEMINI_MODEL`,
-`GEMINI_MODEL2`, `MISTRAL_MODEL`, `GROQ_MODEL`, `TOTAL_DEADLINE` (6.5 s), `PER_CALL_TIMEOUT` (4.5 s).
+Optional env vars: `PROVIDERS` (chain order, default `gemini,gemini_b,gemini2,gemini2_b,groq`), `GEMINI_MODEL`,
+`GEMINI_MODEL2`, `GROQ_MODEL`, `TOTAL_DEADLINE` (6.5 s), `PER_CALL_TIMEOUT` (4.5 s).
 
 ## Tech stack & libraries
 Python 3.13 · FastAPI · Uvicorn · httpx (LLM API calls and tests). No database:
@@ -89,7 +90,7 @@ each night is short-lived and kept in process memory.
 
 ## AI tools used
 - **Claude Code** (Anthropic): coding assistant during the build.
-- **Google Gemini API** (gemini-3.5-flash, free tier), with **Mistral** and **Groq** free tiers as fallbacks: at runtime,
+- **Google Gemini API** (gemini-3.5-flash, free tier), with the **Groq** free tier as the last fallback: at runtime,
   to translate the desk's English rules into compiled rules.
 
 ## Assumptions

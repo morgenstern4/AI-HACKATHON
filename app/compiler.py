@@ -2,7 +2,8 @@
 
 - All not-yet-known texts of a ruleset go to the model in ONE request (free tiers
   limit requests, so batching matters more than anything else).
-- Providers form a chain (Gemini -> second Gemini model -> Mistral -> Groq). A provider that
+- Providers form a chain (gemini-3.5-flash on key 1, then key 2, then gemini-3.5-flash-lite
+  on both keys, then Groq). A provider that
   errors, rate-limits (429) or returns an invalid rule hands the leftover texts to
   the next one, all within TOTAL_DEADLINE seconds. A 429 benches that provider
   for a while so later rulesets skip it straight away.
@@ -144,18 +145,20 @@ def _extract_json(text):
 
 # ------------------------------------------------------------------ providers
 # name -> (chat-completions URL, env var with the key, default model, extra body fields)
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+GEMINI_MODEL2 = os.environ.get("GEMINI_MODEL2", "gemini-3.5-flash-lite")
+LOW = {"reasoning_effort": "low"}
+# Gemini free-tier quotas are per project and per model: each (key, model) pair is its own budget.
 PROVIDERS = {
-    # Gemini free-tier quotas are per model, so a second Gemini model is a separate budget
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY",
-               os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"), {"reasoning_effort": "low"}),
-    "gemini2": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY",
-                os.environ.get("GEMINI_MODEL2", "gemini-3.5-flash-lite"), {"reasoning_effort": "low"}),
-    "mistral": ("https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY",
-                os.environ.get("MISTRAL_MODEL", "mistral-medium-latest"), {}),
+    "gemini": (GEMINI_URL, "GEMINI_API_KEY", GEMINI_MODEL, LOW),
+    "gemini_b": (GEMINI_URL, "GEMINI_API_KEY_2", GEMINI_MODEL, LOW),
+    "gemini2": (GEMINI_URL, "GEMINI_API_KEY", GEMINI_MODEL2, LOW),
+    "gemini2_b": (GEMINI_URL, "GEMINI_API_KEY_2", GEMINI_MODEL2, LOW),
     "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY",
-             os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"), {"reasoning_effort": "low"}),
+             os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"), LOW),
 }
-CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini2,mistral,groq").split(",") if p.strip()]
+CHAIN = [p.strip() for p in os.environ.get("PROVIDERS", "gemini,gemini_b,gemini2,gemini2_b,groq").split(",") if p.strip()]
 COOLDOWN = 30.0     # seconds a provider is skipped after a 429 (unless it says otherwise)
 PER_CALL = float(os.environ.get("PER_CALL_TIMEOUT", "4.5"))  # leave time for the next provider
 _benched = {}       # provider -> monotonic time it may be used again
@@ -187,6 +190,9 @@ async def _call(provider, user_msg, timeout):
             wait = COOLDOWN
         _benched[provider] = time.monotonic() + min(max(wait, 5.0), 120.0)
         raise RateLimited(f"{provider} 429")
+    if r.status_code in (401, 403):  # bad key / no free tier on that project: stop trying it for an hour
+        _benched[provider] = time.monotonic() + 3600
+        raise RuntimeError(f"{provider} HTTP {r.status_code}: {r.text[:200]}")
     if r.status_code != 200:
         raise RuntimeError(f"{provider} HTTP {r.status_code}: {r.text[:200]}")
     return r.json()["choices"][0]["message"]["content"] or ""

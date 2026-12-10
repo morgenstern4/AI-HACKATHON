@@ -1,6 +1,6 @@
 """Measure the LLM rule compiler on hand-written texts with known translations.
 
-Needs the provider keys in .env.  Run:  python -m tests.compile_check [gemini|mistral|groq ...]
+Needs the provider keys in .env.  Run:  python -m tests.compile_check [gemini|gemini2|groq ...]
 Each named provider is tested on its own, sending the cases in batches of 4 like a real ruleset.
 Uses a throwaway cache so every text is really sent to the model.
 """
